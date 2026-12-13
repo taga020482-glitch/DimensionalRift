@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    * { margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: transparent !important; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <script id="vs" type="x-shader/x-vertex">
+    attribute vec2 pos;
+    void main() { gl_Position = vec4(pos, 0.0, 1.0); }
+  </script>
+  <script id="fs" type="x-shader/x-fragment">
+    precision highp float;
+    uniform vec2 uRes;
+    uniform float uTime;
+    uniform vec2 uRiftPos;
+    uniform float uRiftAngle;
+    uniform float uOpen;
+    uniform vec2 uParallax;
+    uniform vec3 uCol1;
+    uniform vec3 uCol2;
+
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    }
+
+    float noise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+        f.y
+      );
+    }
+
+    float fbm(vec2 p) {
+      float v = 0.0, a = 0.5;
+      for (int i = 0; i < 4; i++) {
+        v += a * noise(p);
+        p *= 2.05;
+        a *= 0.5;
+      }
+      return v;
+    }
+
+    // Слой 3D-звёзд с глубиной
+    float starLayer(vec2 uv, float scale, float seed) {
+      vec2 gv = fract(uv * scale) - 0.5;
+      vec2 id = floor(uv * scale) + seed;
+      float n = hash(id);
+      if (n < 0.86) return 0.0;
+      vec2 offset = vec2(fract(n * 34.1) - 0.5, fract(n * 71.7) - 0.5) * 0.65;
+      float d = length(gv - offset);
+      float twinkle = 0.65 + 0.35 * sin(uTime * 4.0 + n * 40.0);
+      return smoothstep(0.09, 0.0, d) * twinkle * fract(n * 19.3);
+    }
+
+    void main() {
+      if (uOpen <= 0.005) {
+        gl_FragColor = vec4(0.0);
+        return;
+      }
+
+      vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y);
+      vec2 p = uv - uRiftPos;
+
+      float c = cos(uRiftAngle), s = sin(uRiftAngle);
+      p = mat2(c, -s, s, c) * p;
+
+      // Рваная форма трещины-разлома
+      float jagged = (fbm(vec2(p.y * 8.0, uTime * 0.4)) - 0.5) * 0.085;
+      float halfLen = 0.36 * uOpen;
+      float widthProfile = max(0.0, 1.0 - pow(abs(p.y) / max(0.001, halfLen), 1.8));
+      float maxHalfWidth = 0.14 * uOpen * widthProfile;
+
+      float distFromCrack = abs(p.x - jagged);
+      float insideMask = smoothstep(maxHalfWidth + 0.006, max(0.0, maxHalfWidth - 0.006), distFromCrack) * step(abs(p.y), halfLen);
+
+      // Многослойный 3D-космос внутри разлома (реагирует на наклон телефона)
+      vec2 spaceUV = uv;
+      float neb1 = fbm(spaceUV * 3.5 + uParallax * 0.6 + vec2(uTime * 0.05, -uTime * 0.03));
+      float neb2 = fbm(spaceUV * 7.0 + uParallax * 1.1 - vec2(uTime * 0.08, uTime * 0.04));
+
+      vec3 cosmos = mix(vec3(0.02, 0.01, 0.06), uCol1 * 0.55, neb1);
+      cosmos = mix(cosmos, uCol2 * 0.75, pow(neb2, 2.2));
+
+      // 3 слоя звёзд на разной глубине (3D-параллакс!)
+      float stars = 0.0;
+      stars += starLayer(spaceUV + uParallax * 0.4, 14.0, 1.0) * 0.55;
+      stars += starLayer(spaceUV + uParallax * 0.9, 9.0, 7.3) * 0.85;
+      stars += starLayer(spaceUV + uParallax * 1.6, 5.5, 19.1) * 1.3;
+      cosmos += vec3(0.95, 0.98, 1.0) * stars;
+
+      // Светящаяся плазменная кромка по краям разрыва
+      float edgeDist = abs(distFromCrack - maxHalfWidth);
+      float verticalFade = smoothstep(halfLen + 0.03, halfLen * 0.75, abs(p.y));
+      float rim = exp(-edgeDist * 55.0) * verticalFade * uOpen * 1.7;
+      float outerAura = exp(-edgeDist * 16.0) * verticalFade * uOpen * 0.55;
+
+      vec3 rimCol = mix(uCol2, uCol1, 0.5 + 0.5 * sin(p.y * 18.0 - uTime * 5.0));
+      vec3 finalCol = cosmos * insideMask + rimCol * (rim + outerAura) + vec3(1.0) * pow(clamp(rim * 0.6, 0.0, 1.0), 2.5);
+
+      float alpha = clamp(insideMask * 0.98 + rim + outerAura, 0.0, 1.0);
+      gl_FragColor = vec4(finalCol, alpha);
+    }
+  </script>
+<script>
+    const canvas = document.getElementById('gl');
+    const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true });
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    function resize() {
+      canvas.width = window.innerWidth * dpr;
+      canvas.height = window.innerHeight * dpr;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    function compile(type, id) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, document.getElementById(id).textContent);
+      gl.compileShader(sh);
+      return sh;
+    }
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, 'vs'));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, 'fs'));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const posLoc = gl.getAttribLocation(prog, 'pos');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const uRes = gl.getUniformLocation(prog, 'uRes');
+    const uTime = gl.getUniformLocation(prog, 'uTime');
+    const uRiftPos = gl.getUniformLocation(prog, 'uRiftPos');
+    const uRiftAngle = gl.getUniformLocation(prog, 'uRiftAngle');
+    const uOpen = gl.getUniformLocation(prog, 'uOpen');
+    const uParallax = gl.getUniformLocation(prog, 'uParallax');
+    const uCol1 = gl.getUniformLocation(prog, 'uCol1');
+    const uCol2 = gl.getUniformLocation(prog, 'uCol2');
+
+    const themes = [
+      { c1: [0.0, 0.94, 1.0], c2: [0.68, 0.15, 1.0] }, // Кибер-Космос (Циан + Фиолетовый)
+      { c1: [1.0, 0.16, 0.35], c2: [1.0, 0.65, 0.05] }, // Багровая Бездна
+      { c1: [0.0, 1.0, 0.55], c2: [0.05, 0.45, 0.95] }  // Изумрудная Матрица
+    ];
+    let themeIdx = 0;
+    let pinned = false;
+    let riftX = 0, riftY = 0.05, riftAngle = -0.25;
+    let openVal = 1.0, holdTimer = 3.5;
+    let targetPx = 0, targetPy = 0, curPx = 0, curPy = 0;
+
+    window.nextTheme = () => { themeIdx = (themeIdx + 1) % themes.length; };
+    window.togglePin = () => {
+      pinned = !pinned;
+      if (pinned) { riftX = 0; riftY = 0.05; openVal = 1.0; }
+    };
+
+    window.onTap = (tx, ty) => {
+      if (tx <= 5 && ty <= 5) return;
+      const minDim = Math.min(canvas.width, canvas.height);
+      const px = tx * dpr;
+      const py = canvas.height - ty * dpr;
+      riftX = (px - 0.5 * canvas.width) / minDim;
+      riftY = (py - 0.5 * canvas.height) / minDim;
+      riftAngle = (Math.random() - 0.5) * 0.95;
+      openVal = 1.0;
+      holdTimer = 3.8;
+    };
+
+    window.setTilt = (tx, ty) => {
+      targetPx = Math.max(-0.6, Math.min(0.6, -tx * 0.06));
+      targetPy = Math.max(-0.6, Math.min(0.6, (ty - 6.0) * 0.06));
+    };
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    let last = performance.now();
+    function render(now) {
+      requestAnimationFrame(render);
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+
+      curPx += (targetPx - curPx) * Math.min(1, dt * 8);
+      curPy += (targetPy - curPy) * Math.min(1, dt * 8);
+
+      if (pinned) {
+        openVal += (1.0 - openVal) * Math.min(1, dt * 6);
+      } else {
+        if (holdTimer > 0) holdTimer -= dt;
+        else openVal = Math.max(0, openVal - dt * 0.9);
+      }
+
+      const th = themes[themeIdx];
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      gl.uniform2f(uRes, canvas.width, canvas.height);
+      gl.uniform1f(uTime, now * 0.001);
+      gl.uniform2f(uRiftPos, riftX, riftY);
+      gl.uniform1f(uRiftAngle, riftAngle);
+      gl.uniform1f(uOpen, openVal);
+      gl.uniform2f(uParallax, curPx, curPy);
+      gl.uniform3f(uCol1, th.c1[0], th.c1[1], th.c1[2]);
+      gl.uniform3f(uCol2, th.c2[0], th.c2[1], th.c2[2]);
+
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
